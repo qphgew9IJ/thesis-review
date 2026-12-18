@@ -356,8 +356,7 @@ function paintPapers() {
   const doiUrl = p.meta.doi ? "https://doi.org/" + p.meta.doi : "", oa = safeUrl(p.meta.oa);
   const isLater = !!later[p.digest + "|" + p.key];
   main.innerHTML = chips + failuresHTML() + `<article class="card" id="card">
-    <span class="stamp r">RELEVANT</span><span class="stamp n">NOT</span>
-    <div class="pos"><span>${i + 1} of ${ps.length}${isLater ? " · later" : ""}</span><span class="sp"></span>${p.score != null ? `<span class="meter" aria-hidden="true"><i style="width:${p.score}%"></i></span><span class="score">${p.score}<small>/100</small></span>` : ""}</div>
+        <div class="pos"><span>${i + 1} of ${ps.length}${isLater ? " · later" : ""}</span><span class="sp"></span>${p.score != null ? `<span class="meter" aria-hidden="true"><i style="width:${p.score}%"></i></span><span class="score">${p.score}<small>/100</small></span>` : ""}</div>
     <h1 class="title">${esc(p.meta.title || "(untitled)")}</h1>
     <div class="by">${esc(p.meta.authors || "")}${p.meta.year ? ` (${esc(p.meta.year)})` : ""}${p.meta.venue ? `. <span class="venue">${esc(p.meta.venue)}</span>` : ""}</div>
     ${value || why ? `<div class="why"><b>Why it matters for your thesis</b>${esc(value || why)}${value && why ? `<small>Score: ${esc(why)}</small>` : ""}</div>` : ""}
@@ -367,19 +366,17 @@ function paintPapers() {
     ${fits.some(id => (model.gaps[id] || 0) >= 10) ? `<p class="gapnote">Fills a gap: a section it feeds still lacks evidence to write from.</p>` : ""}
     <div class="links">${pdf ? `<button type="button" class="lnk primary" data-read>Read PDF</button>` : ""}${oa ? `<a class="lnk" href="${esc(oa)}" target="_blank" rel="noopener">${pdf ? "Source" : "Open paper"}</a>` : ""}${doiUrl ? `<a class="lnk" href="${esc(doiUrl)}" target="_blank" rel="noopener">DOI</a>` : ""}${!pdf && model.pdfAt ? `<span class="nopdf">No free PDF found</span>` : ""}</div>
     ${p.mark !== "none" ? `<div class="markline ${p.mark}">${p.mark === "relevant" ? "Marked Relevant" : "Marked Not relevant"}${p.local ? " on this phone" : ""}${p.fields.Placed ? " · notes placed" : ""}${p.reason ? ` · ${esc(p.reason)}` : ""}</div>` : ""}
-    <details class="more"><summary>More</summary>
-      ${p.abstract ? `<p>${esc(p.abstract)}</p>` : ""}
+    ${p.abstract ? `<h2 class="sub">Abstract</h2><p class="abstract">${esc(p.abstract)}</p>` : ""}
+    <details class="more"><summary>Where it came from</summary>
       ${f["Found for"] ? `<p><b>Found for:</b> ${esc(f["Found for"])}</p>` : ""}
       ${f.Held ? `<p><b>Held:</b> ${esc(f.Held)}</p>` : ""}
       ${f.Imported ? `<p><b>Imported:</b> ${esc(f.Imported)}</p>` : ""}
       <p><b>List:</b> ${esc(p.digest.replace(/\.md$/, ""))}${p.section ? " · " + esc(p.section) : ""}</p>
     </details>
-  </article>
-  <p class="hint">Swipe right for Relevant, left for Not</p>`;
+  </article>`;
   bar.innerHTML = p.mark === "none"
     ? `<button type="button" class="act" data-mark="not">${ICON.x}Not</button><button type="button" class="act small" data-mark="later">${ICON.later}Later</button><button type="button" class="act primary" data-mark="relevant">${ICON.check}Relevant</button>`
     : `<button type="button" class="act small" data-step="-1" ${i ? "" : "disabled"}>${ICON.prev}</button><button type="button" class="act" data-mark="${p.mark === "relevant" ? "not" : "relevant"}">Change to ${p.mark === "relevant" ? "Not" : "Relevant"}</button><button type="button" class="act small" data-mark="none">Clear</button><button type="button" class="act small" data-step="1" ${i < ps.length - 1 ? "" : "disabled"}>${ICON.next}</button>`;
-  swipe($("#card"), p);
   setTimeout(prefetch, 400);
 }
 function markPaper(p, mark) {
@@ -400,29 +397,6 @@ function markPaper(p, mark) {
   if (mark === "not") askReason(p, undo);
   else toast(mark === "relevant" ? "Relevant: the Mac will fetch it and add notes" : "Mark cleared", undo);
   prefetch();
-}
-function swipe(card, p) {
-  if (!card || p.mark !== "none") return;
-  let x0 = null, y0 = 0, dx = 0, lock = null;
-  const sr = $(".stamp.r", card), sn = $(".stamp.n", card);
-  card.addEventListener("pointerdown", e => { if (e.target.closest("a,summary,button")) return; x0 = e.clientX; y0 = e.clientY; dx = 0; lock = null; card.classList.remove("back"); });
-  card.addEventListener("pointermove", e => {
-    if (x0 == null) return;
-    const ddx = e.clientX - x0, ddy = e.clientY - y0;
-    if (lock == null && (Math.abs(ddx) > 10 || Math.abs(ddy) > 10)) { lock = Math.abs(ddx) > Math.abs(ddy) ? "x" : "y"; if (lock === "x") card.setPointerCapture(e.pointerId); }
-    if (lock !== "x") return;
-    dx = ddx;
-    card.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`;
-    sr.style.opacity = Math.max(0, Math.min(1, dx / 90)); sn.style.opacity = Math.max(0, Math.min(1, -dx / 90));
-  });
-  const end = () => {
-    if (x0 == null) return; x0 = null;
-    if (lock === "x" && Math.abs(dx) > 90) {
-      card.classList.add("fly"); card.style.transform = `translateX(${dx > 0 ? 45 : -45}%) rotate(${dx > 0 ? 8 : -8}deg)`; card.style.opacity = "0";
-      setTimeout(() => markPaper(p, dx > 0 ? "relevant" : "not"), 200);
-    } else { card.classList.add("back"); card.style.transform = ""; sr.style.opacity = sn.style.opacity = 0; }
-  };
-  card.addEventListener("pointerup", end); card.addEventListener("pointercancel", end);
 }
 
 function askReason(p, undo) {
@@ -581,7 +555,7 @@ function paintRows() {
     <button type="button" class="act small" data-row-step="1" ${i < rows.length - 1 ? "" : "disabled"} aria-label="Next row">${ICON.next}</button>`;
   if (noting) { const t = $("#note-" + noting); if (t) t.focus(); }
 }
-// one uncertain field per screen: swipe right = OK, left = Flag; Verify at the end (Pyry chose 2026-12-18)
+// one uncertain field per screen with OK / Flag buttons (no swipes: Pyry, 2026-12-18); Verify at the end
 function lookFields(r) {
   return GROUPS.flatMap(([, ks]) => ks).map(k => model.col[k]).filter(c => c && r.fstat[c.key] !== "empty" && (r.look.has(c.key) || ["open", "flag"].includes(r.fstat[c.key])));
 }
@@ -595,7 +569,7 @@ function paintFieldMode(r, i, rows, info, seg, url) {
   let body;
   if (fieldIdx < fs.length) {
     const c = fs[fieldIdx];
-    body = `<div class="fpos">Field ${fieldIdx + 1} of ${fs.length}${left ? ` · ${left} still to check` : " · all checked"}</div><div class="fcard" id="fcard"><span class="stamp r">OK</span><span class="stamp n">FLAG</span>${fieldHTML(r, c)}</div><p class="hint">Swipe right for OK, left to flag</p>`;
+    body = `<div class="fpos">Field ${fieldIdx + 1} of ${fs.length}${left ? ` · ${left} still to check` : " · all checked"}</div><div class="fcard" id="fcard">${fieldHTML(r, c)}</div>`;
   } else {
     body = `<div class="fdone"><h2>${left ? `${left} field${left === 1 ? "" : "s"} still to check` : "All uncertain fields checked"}</h2><p>${left ? "Go back and tick or flag them, or flag what is wrong to fix on the Mac." : `${r.fstat ? Object.values(r.fstat).filter(x => x === "auto").length : 0} more were pre-ticked because their quote was found on the source page.`}</p></div>`;
   }
@@ -604,33 +578,12 @@ function paintFieldMode(r, i, rows, info, seg, url) {
     ? `<button type="button" class="act small" data-fstep="-1" ${fieldIdx || i ? "" : "disabled"} aria-label="Previous">${ICON.prev}</button><button type="button" class="act" data-fck="flag">Flag</button><button type="button" class="act primary" data-fck="ok">${ICON.check}OK</button>`
     : `<button type="button" class="act small" data-fstep="-1" ${fs.length ? "" : "disabled"} aria-label="Previous">${ICON.prev}</button><button type="button" class="act ${left ? "" : "primary"}" data-verify ${left ? "disabled" : ""}>${ICON.check}Verify row</button><button type="button" class="act small" data-row-step="1" ${i < rows.length - 1 ? "" : "disabled"} aria-label="Next row">${ICON.next}</button>`;
   if (noting) { const t = $("#note-" + noting); if (t) t.focus(); }
-  const card = $("#fcard");
-  if (card) swipeEl(card, dir => fieldCheck(fs[fieldIdx].key, dir > 0 ? "ok" : "flag"));
 }
 function fieldCheck(field, s) {
   const r = model.rows.find(x => x.id === cur.rows); if (!r) return;
   if (s === "ok") { noting = null; if (r.fstat[field] !== "ok") act({ do: "check", row: r.id, field, s: "ok" }); fieldIdx++; }
   else { if (r.fstat[field] !== "flag") act({ do: "check", row: r.id, field, s: "flag" }); noting = field; }
   paint(); window.scrollTo(0, 0);
-}
-function swipeEl(card, done) {   // horizontal swipe with stamps; done(+1 | -1)
-  let x0 = null, y0 = 0, dx = 0, lock = null;
-  const sr = $(".stamp.r", card), sn = $(".stamp.n", card);
-  card.addEventListener("pointerdown", e => { if (e.target.closest("a,summary,button,textarea")) return; x0 = e.clientX; y0 = e.clientY; dx = 0; lock = null; card.classList.remove("back"); });
-  card.addEventListener("pointermove", e => {
-    if (x0 == null) return;
-    const ddx = e.clientX - x0, ddy = e.clientY - y0;
-    if (lock == null && (Math.abs(ddx) > 10 || Math.abs(ddy) > 10)) { lock = Math.abs(ddx) > Math.abs(ddy) ? "x" : "y"; if (lock === "x") card.setPointerCapture(e.pointerId); }
-    if (lock !== "x") return;
-    dx = ddx; card.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`;
-    if (sr) sr.style.opacity = Math.max(0, Math.min(1, dx / 90)); if (sn) sn.style.opacity = Math.max(0, Math.min(1, -dx / 90));
-  });
-  const end = () => {
-    if (x0 == null) return; x0 = null;
-    if (lock === "x" && Math.abs(dx) > 90) { card.classList.add("fly"); card.style.transform = `translateX(${dx > 0 ? 45 : -45}%) rotate(${dx > 0 ? 8 : -8}deg)`; card.style.opacity = "0"; setTimeout(() => done(dx > 0 ? 1 : -1), 200); }
-    else { card.classList.add("back"); card.style.transform = ""; if (sr) sr.style.opacity = 0; if (sn) sn.style.opacity = 0; }
-  };
-  card.addEventListener("pointerup", end); card.addEventListener("pointercancel", end);
 }
 function check(field, s) {
   const r = model.rows.find(x => x.id === cur.rows); if (!r) return;

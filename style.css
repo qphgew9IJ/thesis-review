@@ -239,4 +239,6 @@ body.reading { overflow: hidden; }
 .rd-page { margin: 0 auto 8px; width: fit-content; background: #fff; box-shadow: var(--shadow); }
 .rd-page canvas { display: block; }
 .rd-bar { display: flex; gap: 8px; justify-content: center; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--card); }
+h2.sub { font-size: 13px; color: var(--t3); margin: 16px 0 4px; font-weight: 700; }
+.abstract { margin: 0; font-size: 15px; color: var(--t2); }
 @media (prefers-reduced-motion: reduce) { .card.fly, .card.back { transition: none; } #syncdot.busy { animation: none; } }
