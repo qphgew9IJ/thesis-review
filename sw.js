@@ -1,6 +1,6 @@
 // App shell offline: network first (so a new version shows at once), the cached copy when there is no connection.
 // GitHub API calls are never cached here (the page keeps its own copy of the data in IndexedDB).
-const CACHE = "thesis-review-v2";
+const CACHE = "thesis-review-v3";
 const SHELL = ["./", "index.html", "style.css", "app.js", "vendor/js-yaml.min.js", "vendor/pdfjs/pdf.min.mjs", "vendor/pdfjs/pdf.worker.min.mjs", "manifest.webmanifest", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

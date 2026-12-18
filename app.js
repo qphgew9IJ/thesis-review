@@ -366,6 +366,7 @@ function paintPapers() {
     ${fits.some(id => (model.gaps[id] || 0) >= 10) ? `<p class="gapnote">Fills a gap: a section it feeds still lacks evidence to write from.</p>` : ""}
     <div class="links">${pdf ? `<button type="button" class="lnk primary" data-read>Read PDF</button>` : ""}${oa ? `<a class="lnk" href="${esc(oa)}" target="_blank" rel="noopener">${pdf ? "Source" : "Open paper"}</a>` : ""}${doiUrl ? `<a class="lnk" href="${esc(doiUrl)}" target="_blank" rel="noopener">DOI</a>` : ""}${!pdf && model.pdfAt ? `<span class="nopdf">No free PDF found</span>` : ""}</div>
     ${p.mark !== "none" ? `<div class="markline ${p.mark}">${p.mark === "relevant" ? "Marked Relevant" : "Marked Not relevant"}${p.local ? " on this phone" : ""}${p.fields.Placed ? " · notes placed" : ""}${p.reason ? ` · ${esc(p.reason)}` : ""}</div>` : ""}
+    ${pdf && pdf.deep ? deepHTML(p, pdf) : ""}
     ${p.abstract ? `<h2 class="sub">Abstract</h2><p class="abstract">${esc(p.abstract)}</p>` : ""}
     <details class="more"><summary>Where it came from</summary>
       ${f["Found for"] ? `<p><b>Found for:</b> ${esc(f["Found for"])}</p>` : ""}
@@ -417,6 +418,37 @@ function askReason(p, undo) {
   clearTimeout(toastT); toastT = setTimeout(close, 9000);
 }
 
+// ---------------------------------------------------------------- deep read (deepread.py on the Mac: deep/<hash>.json)
+const deeps = {};   // file -> brief, or "loading" / "failed"
+async function deepGet(file) {
+  if (deeps[file] && deeps[file] !== "failed") return deeps[file];
+  deeps[file] = "loading";
+  try {
+    let d = await idbGet("deep:" + file);
+    if (!d) { const t = await raw(file, PDF_BRANCH); if (!t) throw new Error("not on GitHub"); d = JSON.parse(t); idbSet("deep:" + file, d); }
+    return (deeps[file] = d);
+  } catch { deeps[file] = "failed"; return null; }
+}
+function deepHTML(p, e) {
+  const d = deeps[e.deep];
+  if (!d || d === "loading" || d === "failed") {
+    if (!d) deepGet(e.deep).then(() => { if (cur.papers === p.digest + "|" + p.key && tab === "papers" && $("#reader").hidden) paint(); });
+    return `<section class="deep"><h2 class="sub">Deep read</h2><p class="dim">${d === "failed" ? (navigator.onLine ? "Couldn't load the deep read." : "Offline, and the deep read isn't on the phone yet.") : "Loading the deep read…"}</p></section>`;
+  }
+  const pg = x => x.page ? `<button type="button" class="pg" data-page="${+x.page}"${x.quote ? ` data-q="${esc(x.quote)}"` : ""}>p. ${+x.page}</button>` : "";
+  const q = x => x.quote ? `<span class="qq">“${esc(x.quote)}”</span>` : "";
+  const li = (h, xs, f) => xs && xs.length ? `<h3>${h}</h3><ul>${xs.map(f).join("")}</ul>` : "";
+  const para = (h, v, cls) => v ? `<h3>${h}</h3><p${cls ? ` class="${cls}"` : ""}>${esc(v)}</p>` : "";
+  return `<section class="deep"><h2 class="sub">Deep read of the whole PDF</h2>
+    <p class="dim">${d.pages ? `${d.pages} pages` : ""}${d.partial ? ", the start only (long document)" : ""}. Tap a page to open it in the reader.</p>`
+    + para("Summary", d.summary) + para("Argument", d.argument) + para("Data and method", d.data_method)
+    + li("Findings", d.findings, x => `<li>${esc(x.text)} ${pg(x)}${q(x)}</li>`)
+    + li("Answers to your section questions", d.answers, x => `<li><b>${esc(model.titles[x.section] || x.section || "")}</b>${x.question ? `<span class="dq">${esc(x.question)}</span>` : ""}${esc(x.answer || x.text || "")} ${pg(x)}${q(x)}</li>`)
+    + li("Limitations", d.limitations, x => `<li>${esc(x.text)} ${pg(x)}</li>`)
+    + para("Against common claims", d.against, "against") + para("How the thesis could use it", d.use)
+    + `<p class="dim small">Quotes were checked on their PDF page${d.quotes_dropped ? `; ${d.quotes_dropped} that weren't there were left out` : ""}. Advice for deciding, not notes.</p></section>`;
+}
+
 // ---------------------------------------------------------------- PDF reader (pdf.js, vendor/pdfjs)
 let PDFJS = null, reader = null;
 async function pdfBytes(file) {
@@ -432,16 +464,17 @@ function pdfKeep(file) {   // keep the newest 30 PDFs on the phone
 function prefetch() {   // the next papers' PDFs, so they open at once (and offline)
   if (!model || !navigator.onLine) return;
   const ps = paperList(), i = Math.max(0, ps.findIndex(x => x.digest + "|" + x.key === cur.papers));
-  ps.slice(i, i + 3).forEach(p => { const e = model.pdfs[p.digest + "|" + p.key]; if (e) pdfBytes(e.file).catch(() => {}); });
+  ps.slice(i, i + 3).forEach(p => { const e = model.pdfs[p.digest + "|" + p.key]; if (e) { pdfBytes(e.file).catch(() => {}); if (e.deep && !deeps[e.deep]) deepGet(e.deep); } });
 }
-async function openReader(p) {
+async function openReader(p, page = 0, quote = "") {
   const e = model.pdfs[p.digest + "|" + p.key]; if (!e) return;
   const el = $("#reader");
   el.hidden = false; document.body.classList.add("reading");
   el.innerHTML = `<div class="rd-top"><button type="button" class="icon" data-rd="close" aria-label="Close reader">${ICON.x}</button><div class="rd-t">${esc(p.meta.title || "")}</div><span class="rd-pg" id="rd-pg"></span><button type="button" class="icon" data-rd="out" aria-label="Zoom out">−</button><button type="button" class="icon" data-rd="in" aria-label="Zoom in">+</button></div>
+    ${quote ? `<div class="rd-q" id="rd-q"><span>Look for on p. ${page}: “${esc(quote)}”</span><button type="button" class="icon" data-rd="q" aria-label="Hide">${ICON.x}</button></div>` : ""}
     <div class="rd-pages" id="rd-pages"><p class="loading">Loading PDF…</p></div>
     <div class="rd-bar">${p.mark === "none" ? `<button type="button" class="act" data-rdmark="not">${ICON.x}Not</button><button type="button" class="act small" data-rdmark="later">${ICON.later}Later</button><button type="button" class="act primary" data-rdmark="relevant">${ICON.check}Relevant</button>` : `<button type="button" class="act" data-rd="close">Back to the card</button>`}</div>`;
-  reader = { p, zoom: 1, doc: null };
+  reader = { p, zoom: 1, doc: null, page };
   try {
     if (!PDFJS) { PDFJS = await import("./vendor/pdfjs/pdf.min.mjs"); PDFJS.GlobalWorkerOptions.workerSrc = "./vendor/pdfjs/pdf.worker.min.mjs"; }
     const bytes = await pdfBytes(e.file);
@@ -463,7 +496,8 @@ function drawPages() {
     div.style.minHeight = "";
     await pg.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
   };
-  doc.getPage(1).then(pg => { const vp = pg.getViewport({ scale: 1 }); const h = (w / vp.width) * reader.zoom * vp.height; box.querySelectorAll(".rd-page").forEach(d => d.style.minHeight = h + "px"); });
+  doc.getPage(1).then(pg => { const vp = pg.getViewport({ scale: 1 }); const h = (w / vp.width) * reader.zoom * vp.height; box.querySelectorAll(".rd-page").forEach(d => d.style.minHeight = h + "px");
+    const go = reader && reader.page; if (go > 1 && go <= doc.numPages) { reader.page = 0; const el = box.querySelector(`.rd-page[data-n="${go}"]`); box.scrollTop += el.getBoundingClientRect().top - box.getBoundingClientRect().top - 8; which(); } });
   const io = new IntersectionObserver(es => es.forEach(en => { if (en.isIntersecting) draw(en.target); }), { root: box, rootMargin: "600px 0px" });
   const pages = [...box.querySelectorAll(".rd-page")], pg = $("#rd-pg");
   const which = () => { const top = box.scrollTop + box.clientHeight / 3; const cur = pages.find(d => d.offsetTop + d.offsetHeight > top) || pages[pages.length - 1]; if (cur && pg) pg.textContent = `${cur.dataset.n} / ${doc.numPages}`; };
@@ -678,7 +712,9 @@ document.addEventListener("click", e => {
   if (t.dataset.fstep) { if (fieldIdx > 0) { fieldIdx--; noting = null; paint(); } else { const rs = model.rows, i = rs.findIndex(x => x.id === cur.rows); if (rs[i - 1]) { cur.rows = rs[i - 1].id; fieldIdx = 0; noting = null; paint(); } } window.scrollTo(0, 0); return; }
   if (t.dataset.rowmode) { rowMode = t.dataset.rowmode; lsSet(LS.rowMode, rowMode); fieldIdx = 0; noting = null; paint(); return; }
   if ("read" in t.dataset) { const p = paperList().find(x => x.digest + "|" + x.key === cur.papers); if (p) openReader(p); return; }
+  if (t.dataset.page) { const p = paperList().find(x => x.digest + "|" + x.key === cur.papers); if (p) openReader(p, +t.dataset.page, t.dataset.q || ""); return; }
   if (t.dataset.rd === "close") { closeReader(); return; }
+  if (t.dataset.rd === "q") { $("#rd-q")?.remove(); return; }
   if (t.dataset.rd === "in" || t.dataset.rd === "out") { if (reader) { reader.zoom = Math.max(.6, Math.min(3, reader.zoom * (t.dataset.rd === "in" ? 1.25 : .8))); drawPages(); } return; }
   if (t.dataset.rdmark) { const p = reader && reader.p; closeReader(); if (p) { const q = paperList().find(x => x.digest === p.digest && x.key === p.key); if (q) markPaper(q, t.dataset.rdmark); } return; }
   if (t.dataset.noteSave) {
