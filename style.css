@@ -190,4 +190,53 @@ details.fold[open] > summary::before { content: "▾"; }
 .setup .logo { width: 56px; height: 56px; border-radius: 16px; background: var(--grad); display: grid; place-items: center; margin-bottom: 14px; }
 .setup .logo svg { width: 30px; height: 30px; stroke: #fff; fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 
+/* richer cards */
+.why small { display: block; margin-top: 4px; font-size: 12.5px; color: var(--t3); }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 12px 0 0; font-size: 14px; }
+.facts dt { color: var(--t3); font-weight: 600; font-size: 13px; padding-top: 1px; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.facts .against, .against { color: var(--warn); font-weight: 600; }
+.facts .evs { color: var(--t2); font-size: 13px; margin-top: 2px; }
+.ev { font-weight: 700; } .ev-Robust { color: var(--ok); } .ev-Weak, .ev-None { color: var(--t2); } .ev-Indicative { color: var(--accent); }
+.tag.gap { background: color-mix(in srgb, var(--warn) 16%, var(--card)); color: var(--warn); font-weight: 600; }
+.gapnote { margin: 8px 0 0; font-size: 13.5px; color: var(--warn); font-weight: 600; }
+.lnk.primary { background: var(--grad); color: #fff; border: 0; }
+button.lnk { cursor: pointer; }
+.nopdf { font-size: 13px; color: var(--t3); align-self: center; }
+.ctx { font-size: 14px; color: var(--t2); line-height: 1.5; overflow-wrap: anywhere; }
+.ctx mark { background: color-mix(in srgb, var(--ok) 24%, transparent); color: var(--ink); border-radius: 3px; padding: 0 1px; }
+/* reason chips */
+#toast.wide { left: 12px; right: 12px; transform: none; max-width: 560px; margin: 0 auto; }
+.why-not { width: 100%; }
+.wn-top { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.wn-top small { opacity: .65; }
+.chipsrow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chipsrow button { border: 1px solid color-mix(in srgb, var(--bg) 40%, transparent); background: none; color: var(--bg); border-radius: 999px; padding: 6px 12px; min-height: 38px; font-weight: 600; text-decoration: none !important; }
+/* one field at a time */
+.fdots { display: flex; gap: 5px; justify-content: center; margin: 14px 0 6px; flex-wrap: wrap; }
+.fdots i { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
+.fdots i.ok { background: var(--accent); } .fdots i.flag { background: var(--err); } .fdots i.open { background: var(--warn); opacity: .45; } .fdots i.auto { background: var(--ok); }
+.fdots i.cur { outline: 2px solid var(--ink); outline-offset: 2px; opacity: 1; }
+.fpos { text-align: center; font-size: 13px; color: var(--t3); margin-bottom: 8px; }
+.fcard { position: relative; touch-action: pan-y; will-change: transform; }
+.fcard.fly { transition: transform .22s ease-in, opacity .22s ease-in; } .fcard.back { transition: transform .2s ease-out; }
+.fcard .f { box-shadow: var(--shadow); padding: 16px; border-radius: 20px; }
+.fcard .f .val { font-size: 18px; line-height: 1.4; margin-top: 6px; }
+.fcard .fbtn { display: none; }
+.fcard .note .fbtn { display: flex; }
+.fcard .stamp { z-index: 2; }
+.fdone { text-align: center; padding: 28px 12px; } .fdone h2 { margin: 0 0 6px; }
+/* reader */
+#reader { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column; }
+#reader[hidden] { display: none; }
+body.reading { overflow: hidden; }
+.rd-top { display: flex; align-items: center; gap: 4px; padding: calc(4px + env(safe-area-inset-top)) 8px 4px; border-bottom: 1px solid var(--line); background: var(--card); }
+.rd-top .icon { font-size: 22px; font-weight: 600; }
+.rd-top .icon svg { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+.rd-t { flex: 1; font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rd-pg { font-size: 12.5px; color: var(--t3); font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+.rd-pages { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; padding: 8px; background: color-mix(in srgb, var(--ink) 8%, var(--bg)); }
+.rd-page { margin: 0 auto 8px; width: fit-content; background: #fff; box-shadow: var(--shadow); }
+.rd-page canvas { display: block; }
+.rd-bar { display: flex; gap: 8px; justify-content: center; padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--card); }
 @media (prefers-reduced-motion: reduce) { .card.fly, .card.back { transition: none; } #syncdot.busy { animation: none; } }

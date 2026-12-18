@@ -11,11 +11,13 @@
 const REPO = { owner: "qphgew9IJ", name: "thesis", branch: "main" };
 const API = "https://api.github.com";
 const INBOX = "notes/phone";
+const PDF_BRANCH = "review-pdfs";   // the Mac's PDFs of papers waiting in Review (reviewpdfs.py)
+const NOT_REASONS = ["off topic", "weak source", "too general", "already covered", "too old"];
 const MIN_SCORE = 65;          // triage.MIN_SCORE: under it = archive
 const RECENCY_BOOST = 5;       // triage.RECENCY_BOOST
 const FLUSH_AFTER = 2500;      // ms of quiet before a batch is saved
 const LS = { token: "tr_token", queue: "tr_queue", sent: "tr_sent", later: "tr_later", files: "tr_files",
-             dismissed: "tr_dismissed", tab: "tr_tab", filter: "tr_filter", cur: "tr_cur" };
+             dismissed: "tr_dismissed", tab: "tr_tab", filter: "tr_filter", cur: "tr_cur", rowMode: "tr_rowmode" };
 const GROUPS = [["What it is", ["name", "name_local", "agency", "ministry", "target_group", "target_definition", "eligibility", "budget_amount", "budget_currency", "budget_period", "years_start", "years_end", "status_in_force", "url"]],
   ["Why it's in the benchmark", ["type", "tags", "scope", "notes"]],
   ["Evidence that it works", ["eval_method", "eval_by", "eval_coverage", "eval_result", "eval_outcome", "evidence_label", "evaluation_summary", "evaluation_link"]]];
@@ -52,6 +54,8 @@ let data = null;                      // {digests: {name: text}, yaml, schema, o
 let model = null;                     // parsed: {papers, rows, cols, titles, failures}
 let loading = false, flushing = false, flushTimer = null, offline = !navigator.onLine, lastError = "";
 let noting = null;                    // field whose flag note is open
+let rowMode = lsGet(LS.rowMode, "one"); // instruments: "one" field at a time | "all" fields
+let fieldIdx = 0;                     // which uncertain field the one-at-a-time card shows
 
 // ---------------------------------------------------------------- GitHub
 async function gh(path, opts = {}) {
@@ -63,11 +67,11 @@ async function gh(path, opts = {}) {
   return r;
 }
 const repoPath = p => `/repos/${REPO.owner}/${REPO.name}/contents/${p.split("/").map(encodeURIComponent).join("/")}`;
-async function raw(p) {
-  const r = await gh(repoPath(p) + "?ref=" + REPO.branch, { headers: { Accept: "application/vnd.github.raw" } });
+async function raw(p, ref = REPO.branch, as = "text") {
+  const r = await gh(repoPath(p) + "?ref=" + encodeURIComponent(ref), { headers: { Accept: "application/vnd.github.raw" } });
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(`GitHub ${r.status} reading ${p}`);
-  return r.text();
+  return as === "buffer" ? r.arrayBuffer() : r.text();
 }
 async function list(p) {
   const r = await gh(repoPath(p) + "?ref=" + REPO.branch);
@@ -88,12 +92,13 @@ async function load(quiet) {
   if (loading || !token) return;
   loading = true; paintSync();
   try {
-    const [dl, yaml, schema, outline, inbox] = await Promise.all([list("notes/digests"), raw("benchmark/instruments.yaml"), raw("benchmark/schema.yaml"), raw("outline.yaml"), list(INBOX)]);
+    const [dl, yaml, schema, outline, inbox, pidx] = await Promise.all([list("notes/digests"), raw("benchmark/instruments.yaml"), raw("benchmark/schema.yaml"), raw("outline.yaml"), list(INBOX),
+      raw("index.json", PDF_BRANCH).catch(() => null)]);
     const names = dl.filter(f => f.type === "file" && /\.md$/.test(f.name)).map(f => f.name).sort().reverse();
     const texts = await Promise.all(names.map(n => raw("notes/digests/" + n)));
     const log = inbox.some(f => f.name === "log.jsonl") ? await raw(INBOX + "/log.jsonl") : "";
     data = { digests: Object.fromEntries(names.map((n, i) => [n, texts[i] || ""])), yaml: yaml || "", schema: schema || "", outline: outline || "",
-             inbox: inbox.map(f => f.name), log: log || "", at: new Date().toISOString() };
+             inbox: inbox.map(f => f.name), log: log || "", pdfIndex: pidx || "", at: new Date().toISOString() };
     idbSet("data", data);
     offline = false; lastError = "";
     prune();
@@ -116,7 +121,7 @@ function prune() {
 
 // ---------------------------------------------------------------- parsing (same rules as triage.py)
 const ITEM_RE = /^(\s*)- \[( |x|X|-)\] /;
-const FIELDS = ["Score", "Source type", "Found for", "Imported", "Held", "Brief", "Fits", "Resurfaced", "Verdict", "Placed", "Place failed", "Basis", "Abstract lookup"];
+const FIELDS = ["Score", "Source type", "Found for", "Imported", "Held", "Brief", "Fits", "Value", "Method", "Context", "Finding", "Relation", "Quality", "Resurfaced", "Verdict", "Placed", "Place failed", "Basis", "Abstract lookup"];
 const FIELD_RE = new RegExp("^\\s+(" + FIELDS.join("|") + "):\\s?(.*)$");
 const MARK = { " ": "none", x: "relevant", X: "relevant", "-": "not" };
 const normTitle = t => String(t).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -171,14 +176,15 @@ function outlineTitles(text) {
 
 // what this phone has decided on top of GitHub's data (queued, or saved and not applied yet)
 function overlay() {
-  const marks = {}, checks = {}, verified = {};
+  const marks = {}, checks = {}, verified = {}, reasons = {};
   for (const a of [...sent.map(s => s.a), ...queue]) {
-    if (a.do === "mark") marks[a.digest + "|" + a.key] = a.mark;
+    if (a.do === "mark") { marks[a.digest + "|" + a.key] = a.mark; if (a.reason) reasons[a.digest + "|" + a.key] = a.reason; }
+    else if (a.do === "reason") reasons[a.digest + "|" + a.key] = a.reason;
     else if (a.do === "check") { (checks[a.row] ||= {})[a.field] = a.s ? { s: a.s, note: a.note || "" } : null; }
     else if (a.do === "verify") verified[a.row] = true;
     else if (a.do === "unverify") verified[a.row] = false;
   }
-  return { marks, checks, verified };
+  return { marks, checks, verified, reasons };
 }
 
 function build() {
@@ -189,6 +195,7 @@ function build() {
     const k = p.digest + "|" + p.key;
     p.mark = k in ov.marks ? ov.marks[k] : p.remoteMark;
     p.local = k in ov.marks && ov.marks[k] !== p.remoteMark;
+    p.reason = ov.reasons[k] || "";
     const held = "Held" in p.fields, low = p.score != null && p.score < MIN_SCORE;
     p.bucket = p.mark !== "none" ? "decided" : (held || low) ? "archive" : isGrey(p) ? "grey" : "review";
     p.rank = rank(p);
@@ -216,7 +223,9 @@ function build() {
   const mine = new Set(myFiles.map(f => f.file)), gone = new Set(dismissed);
   const failures = data.log.split("\n").filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } })
     .filter(e => e && !e.ok && mine.has(e.file) && !gone.has(e.file + "#" + (e.i ?? "")));
-  model = { papers, rows, cols, col, titles: outlineTitles(data.outline), failures };
+  let pidx = {};
+  try { pidx = data.pdfIndex ? JSON.parse(data.pdfIndex) : {}; } catch {}
+  model = { papers, rows, cols, col, titles: outlineTitles(data.outline), failures, pdfs: pidx.pdfs || {}, gaps: pidx.gaps || {}, pdfAt: pidx.generated || "" };
 }
 
 function evidenceLabel(r) {
@@ -311,6 +320,13 @@ function failuresHTML() {
   const what = e => e.do === "mark" ? `${e.mark === "relevant" ? "Relevant" : e.mark === "not" ? "Not" : "Undo"} on ${esc(titleOf(e.digest, e.key))}` : e.do === "check" ? `${e.s || "clear"} on ${esc(e.row)} ${esc((model.col[e.field] || {}).label || e.field)}` : `${esc(e.do)} ${esc(e.row)}`;
   return `<div class="banner"><b>The Mac couldn't apply ${plural(model.failures.length, "tap")}</b><ul>${model.failures.slice(0, 6).map(e => `<li>${what(e)}: ${esc(e.error || "")}</li>`).join("")}</ul><button type="button" data-dismiss>Dismiss</button></div>`;
 }
+function factsHTML(p) {
+  const f = p.fields, kind = String(f["Source type"] || "").split("·")[0].trim();
+  const q = [kind === "grey" ? "policy document" : kind, f.Quality].filter(Boolean).join(" · ");
+  const rows = [["Quality", q], ["Method", f.Method], ["Context", f.Context], ["Finding", f.Finding], ["Relation", f.Relation]]
+    .filter(([, v]) => v && v !== "not stated");
+  return rows.length ? `<dl class="facts">${rows.map(([k, v]) => `<dt>${k}</dt><dd${k === "Relation" && /against|contradict|disagree/i.test(v) ? ' class="against"' : ""}>${esc(v)}</dd>`).join("")}</dl>` : "";
+}
 function titleOf(digest, key) { const p = model.papers.find(x => x.digest === digest && x.key === key); return p ? p.meta.title || key : key; }
 
 // ---- papers
@@ -334,6 +350,8 @@ function paintPapers() {
     return;
   }
   const f = p.fields, why = String(f.Score || "").replace(/^\s*\d+\s*·?\s*/, "");
+  const value = f.Value && f.Value !== "not given" ? f.Value : "";
+  const pdf = model.pdfs[p.digest + "|" + p.key];
   const fits = String(f.Fits || "").split(",").map(s => s.trim()).filter(Boolean);
   const doiUrl = p.meta.doi ? "https://doi.org/" + p.meta.doi : "", oa = safeUrl(p.meta.oa);
   const isLater = !!later[p.digest + "|" + p.key];
@@ -342,11 +360,13 @@ function paintPapers() {
     <div class="pos"><span>${i + 1} of ${ps.length}${isLater ? " · later" : ""}</span><span class="sp"></span>${p.score != null ? `<span class="meter" aria-hidden="true"><i style="width:${p.score}%"></i></span><span class="score">${p.score}<small>/100</small></span>` : ""}</div>
     <h1 class="title">${esc(p.meta.title || "(untitled)")}</h1>
     <div class="by">${esc(p.meta.authors || "")}${p.meta.year ? ` (${esc(p.meta.year)})` : ""}${p.meta.venue ? `. <span class="venue">${esc(p.meta.venue)}</span>` : ""}</div>
-    ${why ? `<div class="why"><b>Why it may matter</b>${esc(why)}</div>` : ""}
+    ${value || why ? `<div class="why"><b>Why it matters for your thesis</b>${esc(value || why)}${value && why ? `<small>Score: ${esc(why)}</small>` : ""}</div>` : ""}
+    ${factsHTML(p)}
     ${f.Brief ? `<p class="brief">${esc(f.Brief)}</p>` : ""}
-    <div class="tags">${f["Source type"] ? `<span class="tag type">${esc(String(f["Source type"]).split("·")[0].trim())}</span>` : ""}${fits.map(id => `<span class="tag" title="${esc(id)}">${esc(model.titles[id] || id)}</span>`).join("")}</div>
-    <div class="links">${oa ? `<a class="lnk" href="${esc(oa)}" target="_blank" rel="noopener">Open paper</a>` : ""}${doiUrl ? `<a class="lnk" href="${esc(doiUrl)}" target="_blank" rel="noopener">DOI</a>` : ""}</div>
-    ${p.mark !== "none" ? `<div class="markline ${p.mark}">${p.mark === "relevant" ? "Marked Relevant" : "Marked Not relevant"}${p.local ? " on this phone" : ""}${p.fields.Placed ? " · notes placed" : ""}</div>` : ""}
+    <div class="tags">${fits.map(id => { const g = model.gaps[id] || 0; return `<span class="tag${g >= 10 ? " gap" : ""}" title="${esc(id)}">${esc(model.titles[id] || id)}${g >= 10 ? ` · lacks ${g}%` : ""}</span>`; }).join("")}</div>
+    ${fits.some(id => (model.gaps[id] || 0) >= 10) ? `<p class="gapnote">Fills a gap: a section it feeds still lacks evidence to write from.</p>` : ""}
+    <div class="links">${pdf ? `<button type="button" class="lnk primary" data-read>Read PDF</button>` : ""}${oa ? `<a class="lnk" href="${esc(oa)}" target="_blank" rel="noopener">${pdf ? "Source" : "Open paper"}</a>` : ""}${doiUrl ? `<a class="lnk" href="${esc(doiUrl)}" target="_blank" rel="noopener">DOI</a>` : ""}${!pdf && model.pdfAt ? `<span class="nopdf">No free PDF found</span>` : ""}</div>
+    ${p.mark !== "none" ? `<div class="markline ${p.mark}">${p.mark === "relevant" ? "Marked Relevant" : "Marked Not relevant"}${p.local ? " on this phone" : ""}${p.fields.Placed ? " · notes placed" : ""}${p.reason ? ` · ${esc(p.reason)}` : ""}</div>` : ""}
     <details class="more"><summary>More</summary>
       ${p.abstract ? `<p>${esc(p.abstract)}</p>` : ""}
       ${f["Found for"] ? `<p><b>Found for:</b> ${esc(f["Found for"])}</p>` : ""}
@@ -360,6 +380,7 @@ function paintPapers() {
     ? `<button type="button" class="act" data-mark="not">${ICON.x}Not</button><button type="button" class="act small" data-mark="later">${ICON.later}Later</button><button type="button" class="act primary" data-mark="relevant">${ICON.check}Relevant</button>`
     : `<button type="button" class="act small" data-step="-1" ${i ? "" : "disabled"}>${ICON.prev}</button><button type="button" class="act" data-mark="${p.mark === "relevant" ? "not" : "relevant"}">Change to ${p.mark === "relevant" ? "Not" : "Relevant"}</button><button type="button" class="act small" data-mark="none">Clear</button><button type="button" class="act small" data-step="1" ${i < ps.length - 1 ? "" : "disabled"}>${ICON.next}</button>`;
   swipe($("#card"), p);
+  setTimeout(prefetch, 400);
 }
 function markPaper(p, mark) {
   const ps = paperList(), i = ps.indexOf(p), k = p.digest + "|" + p.key;
@@ -374,9 +395,11 @@ function markPaper(p, mark) {
   act({ do: "mark", digest: p.digest, key: p.key, mark });
   const next = ps[i + 1] || ps[i - 1];
   if (filter !== "decided") cur.papers = next ? next.digest + "|" + next.key : null;
-  paint();
-  toast(mark === "relevant" ? "Relevant: the Mac will fetch it and add notes" : mark === "not" ? "Not relevant" : "Mark cleared",
-    () => { act({ do: "mark", digest: p.digest, key: p.key, mark: before }); cur.papers = k; paint(); });
+  paint(); window.scrollTo(0, 0);
+  const undo = () => { act({ do: "mark", digest: p.digest, key: p.key, mark: before }); cur.papers = k; paint(); };
+  if (mark === "not") askReason(p, undo);
+  else toast(mark === "relevant" ? "Relevant: the Mac will fetch it and add notes" : "Mark cleared", undo);
+  prefetch();
 }
 function swipe(card, p) {
   if (!card || p.mark !== "none") return;
@@ -402,6 +425,85 @@ function swipe(card, p) {
   card.addEventListener("pointerup", end); card.addEventListener("pointercancel", end);
 }
 
+function askReason(p, undo) {
+  const t = $("#toast");
+  t.innerHTML = `<div class="why-not"><div class="wn-top"><span>Not relevant. Why? <small>optional</small></span><button type="button" data-undo>Undo</button></div><div class="chipsrow">${NOT_REASONS.map(r => `<button type="button" data-why="${esc(r)}">${esc(r)}</button>`).join("")}</div></div>`;
+  t.classList.add("on", "wide");
+  const close = () => t.classList.remove("on", "wide");
+  t.onclick = e => {
+    const w = e.target.closest("[data-why]");
+    if (w) {
+      close();
+      const q = queue.find(a => a.do === "mark" && a.digest === p.digest && a.key === p.key && a.mark === "not");
+      if (q) { q.reason = w.dataset.why; lsSet(LS.queue, queue); build(); paint(); }   // not saved yet: goes with the mark
+      else act({ do: "reason", digest: p.digest, key: p.key, reason: w.dataset.why });
+      toast(`Noted: ${w.dataset.why}`);
+    } else if (e.target.closest("[data-undo]")) { close(); undo(); }
+  };
+  clearTimeout(toastT); toastT = setTimeout(close, 9000);
+}
+
+// ---------------------------------------------------------------- PDF reader (pdf.js, vendor/pdfjs)
+let PDFJS = null, reader = null;
+async function pdfBytes(file) {
+  let b = await idbGet("pdf:" + file);
+  if (!b) { b = await raw(file, PDF_BRANCH, "buffer"); if (!b) throw new Error("The PDF is not on GitHub yet"); await idbSet("pdf:" + file, b); pdfKeep(file); }
+  return b;
+}
+function pdfKeep(file) {   // keep the newest 30 PDFs on the phone
+  const ks = lsGet("tr_pdfs", []).filter(x => x !== file); ks.push(file);
+  while (ks.length > 30) { const old = ks.shift(); idbSet("pdf:" + old, undefined); }
+  lsSet("tr_pdfs", ks);
+}
+function prefetch() {   // the next papers' PDFs, so they open at once (and offline)
+  if (!model || !navigator.onLine) return;
+  const ps = paperList(), i = Math.max(0, ps.findIndex(x => x.digest + "|" + x.key === cur.papers));
+  ps.slice(i, i + 3).forEach(p => { const e = model.pdfs[p.digest + "|" + p.key]; if (e) pdfBytes(e.file).catch(() => {}); });
+}
+async function openReader(p) {
+  const e = model.pdfs[p.digest + "|" + p.key]; if (!e) return;
+  const el = $("#reader");
+  el.hidden = false; document.body.classList.add("reading");
+  el.innerHTML = `<div class="rd-top"><button type="button" class="icon" data-rd="close" aria-label="Close reader">${ICON.x}</button><div class="rd-t">${esc(p.meta.title || "")}</div><span class="rd-pg" id="rd-pg"></span><button type="button" class="icon" data-rd="out" aria-label="Zoom out">−</button><button type="button" class="icon" data-rd="in" aria-label="Zoom in">+</button></div>
+    <div class="rd-pages" id="rd-pages"><p class="loading">Loading PDF…</p></div>
+    <div class="rd-bar">${p.mark === "none" ? `<button type="button" class="act" data-rdmark="not">${ICON.x}Not</button><button type="button" class="act small" data-rdmark="later">${ICON.later}Later</button><button type="button" class="act primary" data-rdmark="relevant">${ICON.check}Relevant</button>` : `<button type="button" class="act" data-rd="close">Back to the card</button>`}</div>`;
+  reader = { p, zoom: 1, doc: null };
+  try {
+    if (!PDFJS) { PDFJS = await import("./vendor/pdfjs/pdf.min.mjs"); PDFJS.GlobalWorkerOptions.workerSrc = "./vendor/pdfjs/pdf.worker.min.mjs"; }
+    const bytes = await pdfBytes(e.file);
+    const doc = await PDFJS.getDocument({ data: new Uint8Array(bytes.slice(0)), cMapUrl: "./vendor/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "./vendor/pdfjs/standard_fonts/", isEvalSupported: false }).promise;
+    if (!reader || reader.p !== p) return;
+    reader.doc = doc;
+    drawPages();
+  } catch (x) { const b = $("#rd-pages"); if (b) b.innerHTML = `<p class="loading">${esc(navigator.onLine ? "Couldn't open the PDF: " + x.message : "Offline, and this PDF isn't on the phone yet.")}</p>`; }
+}
+function drawPages() {
+  const box = $("#rd-pages"), doc = reader && reader.doc; if (!box || !doc) return;
+  const w = box.clientWidth - 16, dpr = Math.min(3, devicePixelRatio || 1);
+  box.innerHTML = Array.from({ length: doc.numPages }, (_, i) => `<div class="rd-page" data-n="${i + 1}"><canvas></canvas></div>`).join("");
+  const draw = async div => {
+    if (div.dataset.done) return; div.dataset.done = "1";
+    const pg = await doc.getPage(+div.dataset.n), vp0 = pg.getViewport({ scale: 1 });
+    const scale = (w / vp0.width) * reader.zoom, vp = pg.getViewport({ scale: scale * dpr });
+    const c = $("canvas", div); c.width = vp.width; c.height = vp.height; c.style.width = (vp.width / dpr) + "px"; c.style.height = (vp.height / dpr) + "px";
+    div.style.minHeight = "";
+    await pg.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+  };
+  doc.getPage(1).then(pg => { const vp = pg.getViewport({ scale: 1 }); const h = (w / vp.width) * reader.zoom * vp.height; box.querySelectorAll(".rd-page").forEach(d => d.style.minHeight = h + "px"); });
+  const io = new IntersectionObserver(es => es.forEach(en => { if (en.isIntersecting) draw(en.target); }), { root: box, rootMargin: "600px 0px" });
+  const pages = [...box.querySelectorAll(".rd-page")], pg = $("#rd-pg");
+  const which = () => { const top = box.scrollTop + box.clientHeight / 3; const cur = pages.find(d => d.offsetTop + d.offsetHeight > top) || pages[pages.length - 1]; if (cur && pg) pg.textContent = `${cur.dataset.n} / ${doc.numPages}`; };
+  box.onscroll = which; setTimeout(which, 50);
+  box.querySelectorAll(".rd-page").forEach(d => io.observe(d));
+  reader.io && reader.io.disconnect(); reader.io = io;
+}
+function closeReader() {
+  const el = $("#reader"); el.hidden = true; el.innerHTML = ""; document.body.classList.remove("reading");
+  if (reader && reader.io) reader.io.disconnect();
+  if (reader && reader.doc) reader.doc.destroy();
+  reader = null;
+}
+
 // ---- instruments
 function valText(c, v) {
   if (isEmpty(v)) return "";
@@ -418,7 +520,10 @@ function quoteHTML(r, c) {
   const ck = (s.support === "supports" ? "supports the value · " : "") + (s.check === "quote found" ? "found on the page" : s.check === "quote not on the page" ? "not found on the page" : s.check || (s.quote ? "not checked" : "no quote"));
   const sup = s.support && s.support !== "supports" ? `<div class="dis">${s.support === "no" ? "Quotes don't show this value" : s.support === "unclear" ? "Can't tell from the quotes" : "Quotes show only part of it"}${s.support_why ? ": " + esc(s.support_why) : ""}</div>` : "";
   const u = safeUrl(s.url);
-  return `<div class="q">${s.quote ? `<div class="qt">“${esc(s.quote)}”</div>` : ""}${sup}<div class="qm">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(s.title || host(u))}</a>` : ""}<span>${esc(ck)}</span>${src.length > 1 ? `<span>+${src.length - 1} more</span>` : ""}</div>${dis}</div>`;
+  const ctx = s.context ? (() => { const e = esc(s.context), qe = esc(s.quote || ""), i = qe ? e.toLowerCase().indexOf(qe.toLowerCase()) : -1;
+    return `<div class="ctx">${i < 0 ? e : e.slice(0, i) + "<mark>" + e.slice(i, i + qe.length) + "</mark>" + e.slice(i + qe.length)}</div>`; })() : "";
+  const when = s.retrieved ? ` · checked ${esc(s.retrieved)}` : "";
+  return `<div class="q">${ctx || (s.quote ? `<div class="qt">“${esc(s.quote)}”</div>` : "")}${sup}<div class="qm">${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(s.title || host(u))}</a>` : ""}<span>${esc(ck)}${when}</span>${src.length > 1 ? `<span>+${src.length - 1} more</span>` : ""}</div>${dis}</div>`;
 }
 function fieldHTML(r, c) {
   const k = c.key, st = r.fstat[k], mark = r.checks[k] || {};
@@ -441,7 +546,7 @@ function paintRows() {
   let i = rows.findIndex(r => r.id === cur.rows);
   if (i < 0) i = 0;
   const r = rows[i];
-  if (cur.rows !== r.id) noting = null;
+  if (cur.rows !== r.id) { noting = null; fieldIdx = 0; }
   cur.rows = r.id; lsSet(LS.cur, cur);
   const n = { open: 0, auto: 0, ok: 0, flag: 0, empty: 0 };
   Object.values(r.fstat).forEach(s => { if (s in n) n[s]++; });
@@ -458,14 +563,74 @@ function paintRows() {
       ${empty.length ? `<p class="small-list"><span>Not found:</span> ${empty.map(c => esc(c.label)).join(", ")}</p>` : ""}</section>`;
   }).join("");
   const url = safeUrl(r.url);
+  const allSrc = Object.values(r.sources).flat(), dead = allSrc.filter(x => /page gone/.test(x.check || "")).length;
+  const dates = allSrc.map(x => x.retrieved).filter(Boolean).sort();
+  const label = r.evidence_label;
+  const info = `<dl class="facts">
+      <dt>Counts</dt><dd>${r.scope === "benchmark" ? "Yes, a benchmark row" : esc(r.scope || "")}${/borderline/i.test(r.notes || "") ? ` · <span class="against">borderline: see Notes</span>` : ""}</dd>
+      <dt>Evidence</dt><dd>${label ? `<b class="ev ev-${esc(label)}">${esc(label)}</b>` : "not coded"}${r.eval_result ? ` · result ${esc(r.eval_result)}` : ""}${r.evaluation_summary ? `<div class="evs">${esc(String(r.evaluation_summary).slice(0, 220))}${String(r.evaluation_summary).length > 220 ? "…" : ""}</div>` : ""}</dd>
+      <dt>Sources</dt><dd>${allSrc.length} pages${dates.length ? `, checked ${esc(dates[0])}${dates[0] !== dates[dates.length - 1] ? " – " + esc(dates[dates.length - 1]) : ""}` : ""}${dead ? ` · <span class="against">${dead} dead link${dead === 1 ? "" : "s"}</span>` : ""}</dd></dl>`;
+  const seg = `<div class="chips" role="group" aria-label="How to check"><button type="button" class="chip" data-rowmode="one" aria-pressed="${rowMode === "one"}">One field at a time</button><button type="button" class="chip" data-rowmode="all" aria-pressed="${rowMode === "all"}">All fields</button></div>`;
+  if (rowMode === "one") return paintFieldMode(r, i, rows, info, seg, url);
   main.innerHTML = failuresHTML() + `<div class="rowhead"><div class="pos"><span class="rid">${esc(r.id)}</span><span>${i + 1} of ${rows.length} to verify</span><span class="sp"></span><button type="button" class="chip" data-open="list">All rows</button></div>
     <h1>${esc(r.name || "")}</h1><div class="by">${[r.agency, CN[r.country] || r.country, r.type].filter(Boolean).map(esc).join(" · ")}</div>
     <div class="prog">${left ? `<span><i class="o"></i><b>${plural(left, "field")} need${left === 1 ? "s" : ""} your look</b></span>` : `<span><i class="c"></i><b>Nothing uncertain left: verify it</b></span>`}<span><i class="a"></i>${n.auto} pre-ticked</span>${n.ok ? `<span><i class="c"></i>${n.ok} checked by you</span>` : ""}${n.empty ? `<span><i></i>${n.empty} not found</span>` : ""}</div>
-    ${url ? `<div class="links"><a class="lnk" href="${esc(url)}" target="_blank" rel="noopener">Programme page</a></div>` : ""}</div>${groups}`;
+    ${info}${url ? `<div class="links"><a class="lnk" href="${esc(url)}" target="_blank" rel="noopener">Programme page</a></div>` : ""}</div>${seg}${groups}`;
   bar.innerHTML = `<button type="button" class="act small" data-row-step="-1" ${i ? "" : "disabled"} aria-label="Previous row">${ICON.prev}</button>
     <button type="button" class="act ${left ? "" : "primary"}" data-verify ${left ? "disabled" : ""}>${ICON.check}${left ? `${left} left to check` : "Verify row"}</button>
     <button type="button" class="act small" data-row-step="1" ${i < rows.length - 1 ? "" : "disabled"} aria-label="Next row">${ICON.next}</button>`;
   if (noting) { const t = $("#note-" + noting); if (t) t.focus(); }
+}
+// one uncertain field per screen: swipe right = OK, left = Flag; Verify at the end (Pyry chose 2026-12-18)
+function lookFields(r) {
+  return GROUPS.flatMap(([, ks]) => ks).map(k => model.col[k]).filter(c => c && r.fstat[c.key] !== "empty" && (r.look.has(c.key) || ["open", "flag"].includes(r.fstat[c.key])));
+}
+function paintFieldMode(r, i, rows, info, seg, url) {
+  const fs = lookFields(r), left = fs.filter(c => ["open", "flag"].includes(r.fstat[c.key])).length;
+  fieldIdx = Math.max(0, Math.min(fieldIdx, fs.length));
+  const head = `<div class="rowhead"><div class="pos"><span class="rid">${esc(r.id)}</span><span>${i + 1} of ${rows.length} to verify</span><span class="sp"></span><button type="button" class="chip" data-open="list">All rows</button></div>
+    <h1>${esc(r.name || "")}</h1><div class="by">${[r.agency, CN[r.country] || r.country, r.type].filter(Boolean).map(esc).join(" · ")}</div>
+    <details class="more"><summary>About this row</summary>${info}${url ? `<div class="links"><a class="lnk" href="${esc(url)}" target="_blank" rel="noopener">Programme page</a></div>` : ""}</details></div>`;
+  const dots = `<div class="fdots" aria-hidden="true">${fs.map((c, j) => `<i class="${r.fstat[c.key]}${j === fieldIdx ? " cur" : ""}"></i>`).join("")}<i class="${left ? "" : "ok"}${fieldIdx === fs.length ? " cur" : ""}"></i></div>`;
+  let body;
+  if (fieldIdx < fs.length) {
+    const c = fs[fieldIdx];
+    body = `<div class="fpos">Field ${fieldIdx + 1} of ${fs.length}${left ? ` · ${left} still to check` : " · all checked"}</div><div class="fcard" id="fcard"><span class="stamp r">OK</span><span class="stamp n">FLAG</span>${fieldHTML(r, c)}</div><p class="hint">Swipe right for OK, left to flag</p>`;
+  } else {
+    body = `<div class="fdone"><h2>${left ? `${left} field${left === 1 ? "" : "s"} still to check` : "All uncertain fields checked"}</h2><p>${left ? "Go back and tick or flag them, or flag what is wrong to fix on the Mac." : `${r.fstat ? Object.values(r.fstat).filter(x => x === "auto").length : 0} more were pre-ticked because their quote was found on the source page.`}</p></div>`;
+  }
+  main.innerHTML = failuresHTML() + head + seg + dots + body;
+  bar.innerHTML = fieldIdx < fs.length
+    ? `<button type="button" class="act small" data-fstep="-1" ${fieldIdx || i ? "" : "disabled"} aria-label="Previous">${ICON.prev}</button><button type="button" class="act" data-fck="flag">Flag</button><button type="button" class="act primary" data-fck="ok">${ICON.check}OK</button>`
+    : `<button type="button" class="act small" data-fstep="-1" ${fs.length ? "" : "disabled"} aria-label="Previous">${ICON.prev}</button><button type="button" class="act ${left ? "" : "primary"}" data-verify ${left ? "disabled" : ""}>${ICON.check}Verify row</button><button type="button" class="act small" data-row-step="1" ${i < rows.length - 1 ? "" : "disabled"} aria-label="Next row">${ICON.next}</button>`;
+  if (noting) { const t = $("#note-" + noting); if (t) t.focus(); }
+  const card = $("#fcard");
+  if (card) swipeEl(card, dir => fieldCheck(fs[fieldIdx].key, dir > 0 ? "ok" : "flag"));
+}
+function fieldCheck(field, s) {
+  const r = model.rows.find(x => x.id === cur.rows); if (!r) return;
+  if (s === "ok") { noting = null; if (r.fstat[field] !== "ok") act({ do: "check", row: r.id, field, s: "ok" }); fieldIdx++; }
+  else { if (r.fstat[field] !== "flag") act({ do: "check", row: r.id, field, s: "flag" }); noting = field; }
+  paint(); window.scrollTo(0, 0);
+}
+function swipeEl(card, done) {   // horizontal swipe with stamps; done(+1 | -1)
+  let x0 = null, y0 = 0, dx = 0, lock = null;
+  const sr = $(".stamp.r", card), sn = $(".stamp.n", card);
+  card.addEventListener("pointerdown", e => { if (e.target.closest("a,summary,button,textarea")) return; x0 = e.clientX; y0 = e.clientY; dx = 0; lock = null; card.classList.remove("back"); });
+  card.addEventListener("pointermove", e => {
+    if (x0 == null) return;
+    const ddx = e.clientX - x0, ddy = e.clientY - y0;
+    if (lock == null && (Math.abs(ddx) > 10 || Math.abs(ddy) > 10)) { lock = Math.abs(ddx) > Math.abs(ddy) ? "x" : "y"; if (lock === "x") card.setPointerCapture(e.pointerId); }
+    if (lock !== "x") return;
+    dx = ddx; card.style.transform = `translateX(${dx}px) rotate(${dx / 30}deg)`;
+    if (sr) sr.style.opacity = Math.max(0, Math.min(1, dx / 90)); if (sn) sn.style.opacity = Math.max(0, Math.min(1, -dx / 90));
+  });
+  const end = () => {
+    if (x0 == null) return; x0 = null;
+    if (lock === "x" && Math.abs(dx) > 90) { card.classList.add("fly"); card.style.transform = `translateX(${dx > 0 ? 45 : -45}%) rotate(${dx > 0 ? 8 : -8}deg)`; card.style.opacity = "0"; setTimeout(() => done(dx > 0 ? 1 : -1), 200); }
+    else { card.classList.add("back"); card.style.transform = ""; if (sr) sr.style.opacity = 0; if (sn) sn.style.opacity = 0; }
+  };
+  card.addEventListener("pointerup", end); card.addEventListener("pointercancel", end);
 }
 function check(field, s) {
   const r = model.rows.find(x => x.id === cur.rows); if (!r) return;
@@ -483,7 +648,7 @@ function verify() {
   const rows = model.rows, i = rows.findIndex(x => x.id === cur.rows), r = rows[i]; if (!r) return;
   act({ do: "verify", row: r.id });
   const next = rows[i + 1] || rows[i - 1];
-  cur.rows = next ? next.id : null; noting = null;
+  cur.rows = next ? next.id : null; noting = null; fieldIdx = 0;
   paint(); window.scrollTo(0, 0);
   toast(`${r.id} verified`, () => { act({ do: "unverify", row: r.id }); cur.rows = r.id; paint(); });
 }
@@ -493,6 +658,7 @@ let toastT = null;
 function toast(msg, undo) {
   const t = $("#toast");
   t.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button type="button">Undo</button>` : ""}`;
+  t.onclick = null; t.classList.remove("wide");
   t.classList.add("on");
   if (undo) $("button", t).onclick = () => { t.classList.remove("on"); undo(); };
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), undo ? 6000 : 3000);
@@ -554,15 +720,23 @@ document.addEventListener("click", e => {
   if (t.dataset.filter) { filter = t.dataset.filter; lsSet(LS.filter, filter); cur.papers = null; paint(); return; }
   if (t.dataset.mark) { const p = model && paperList().find(x => x.digest + "|" + x.key === cur.papers); if (p) markPaper(p, t.dataset.mark); return; }
   if (t.dataset.step) { const ps = paperList(), i = ps.findIndex(x => x.digest + "|" + x.key === cur.papers), n = ps[i + +t.dataset.step]; if (n) { cur.papers = n.digest + "|" + n.key; paint(); window.scrollTo(0, 0); } return; }
-  if (t.dataset.ck) { check(t.dataset.ck, t.dataset.s); return; }
+  if (t.dataset.ck) { if (rowMode === "one") fieldCheck(t.dataset.ck, t.dataset.s); else check(t.dataset.ck, t.dataset.s); return; }
+  if (t.dataset.fck) { const r = model.rows.find(x => x.id === cur.rows), fs = r ? lookFields(r) : []; if (fs[fieldIdx]) fieldCheck(fs[fieldIdx].key, t.dataset.fck); return; }
+  if (t.dataset.fstep) { if (fieldIdx > 0) { fieldIdx--; noting = null; paint(); } else { const rs = model.rows, i = rs.findIndex(x => x.id === cur.rows); if (rs[i - 1]) { cur.rows = rs[i - 1].id; fieldIdx = 0; noting = null; paint(); } } window.scrollTo(0, 0); return; }
+  if (t.dataset.rowmode) { rowMode = t.dataset.rowmode; lsSet(LS.rowMode, rowMode); fieldIdx = 0; noting = null; paint(); return; }
+  if ("read" in t.dataset) { const p = paperList().find(x => x.digest + "|" + x.key === cur.papers); if (p) openReader(p); return; }
+  if (t.dataset.rd === "close") { closeReader(); return; }
+  if (t.dataset.rd === "in" || t.dataset.rd === "out") { if (reader) { reader.zoom = Math.max(.6, Math.min(3, reader.zoom * (t.dataset.rd === "in" ? 1.25 : .8))); drawPages(); } return; }
+  if (t.dataset.rdmark) { const p = reader && reader.p; closeReader(); if (p) { const q = paperList().find(x => x.digest === p.digest && x.key === p.key); if (q) markPaper(q, t.dataset.rdmark); } return; }
   if (t.dataset.noteSave) {
     const k = t.dataset.noteSave, v = ($("#note-" + k) || {}).value || "";
     act({ do: "check", row: cur.rows, field: k, s: "flag", note: v.trim().slice(0, 300) }); noting = null;
+    if (rowMode === "one") fieldIdx++;
     const y = window.scrollY; paint(); window.scrollTo(0, y); return;
   }
   if ("verify" in t.dataset) { verify(); return; }
-  if (t.dataset.rowStep) { const rs = model.rows, i = rs.findIndex(x => x.id === cur.rows), n = rs[i + +t.dataset.rowStep]; if (n) { cur.rows = n.id; noting = null; paint(); window.scrollTo(0, 0); } return; }
-  if (t.dataset.open) { cur.rows = t.dataset.open; noting = null; paint(); window.scrollTo(0, 0); return; }
+  if (t.dataset.rowStep) { const rs = model.rows, i = rs.findIndex(x => x.id === cur.rows), n = rs[i + +t.dataset.rowStep]; if (n) { cur.rows = n.id; noting = null; fieldIdx = 0; paint(); window.scrollTo(0, 0); } return; }
+  if (t.dataset.open) { cur.rows = t.dataset.open; noting = null; fieldIdx = 0; paint(); window.scrollTo(0, 0); return; }
   if ("dismiss" in t.dataset) { dismissed.push(...model.failures.map(e => e.file + "#" + (e.i ?? ""))); lsSet(LS.dismissed, dismissed.slice(-500)); build(); paint(); return; }
   if ("close" in t.dataset) { $("#sheet").hidden = true; return; }
   if (t.id === "sync") { flush(); load(); return; }
@@ -570,6 +744,7 @@ document.addEventListener("click", e => {
 });
 $("#sheet").addEventListener("click", e => { if (e.target.id === "sheet" && token) e.currentTarget.hidden = true; });
 document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && reader) { closeReader(); return; }
   if (e.target.closest("input,textarea") || !model) return;
   if (tab === "papers") {
     const p = paperList().find(x => x.digest + "|" + x.key === cur.papers);
