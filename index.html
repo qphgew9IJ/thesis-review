@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Thesis review</title>
+<meta name="theme-color" content="#f4f3fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f0f1c" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Review">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="bar">
+    <div class="seg" role="tablist" aria-label="What to review">
+      <button type="button" role="tab" id="tab-papers" data-tab="papers">Papers <span class="n" id="n-papers"></span></button>
+      <button type="button" role="tab" id="tab-rows" data-tab="rows">Instruments <span class="n" id="n-rows"></span></button>
+    </div>
+    <button type="button" class="icon" id="sync" aria-label="Reload from GitHub"><span id="syncdot"></span></button>
+    <button type="button" class="icon" id="menu" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+  </div>
+  <div id="status" aria-live="polite"></div>
+</header>
+
+<main id="main">
+  <p class="loading">Loading…</p>
+</main>
+
+<nav id="actions"></nav>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="sheet" hidden></div>
+
+<script src="vendor/js-yaml.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
